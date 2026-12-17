@@ -33,7 +33,7 @@ label{font-size:13px;font-weight:650}video{width:100%;border-radius:12px;backgro
  <h3>2. Ler pacotes</h3>
  <video id="video" playsinline muted></video>
  <div class="actions" style="margin-top:10px"><button id="start">Iniciar bipagem</button><button class="secondary" id="stop">Parar câmera</button></div>
- <p class="small">A câmera permanece aberta para bipar vários pacotes em sequência. Retire cada pacote da imagem antes de mostrar o próximo. O código de barras normalmente contém só o rastreio; o endereço vem da planilha carregada. Se a câmera não funcionar, digite ou cole o código abaixo.</p>
+ <p class="small">A câmera permanece aberta para bipar vários pacotes em sequência. Retire cada pacote da imagem antes de mostrar o próximo. Se não houver endereço na planilha, o app tenta ler o endereço do destinatário no próprio aparelho e prioriza esse bloco da etiqueta. No primeiro uso, precisa baixar o OCR pela internet; a foto não é enviada. Se a câmera não funcionar, digite ou cole o código abaixo.</p>
  <label for="code">Código de barras / pacote</label><input id="code" placeholder="Bipe ou digite o código">
  <button id="add">Adicionar pacote</button><div id="status"></div>
 </div>
@@ -53,18 +53,18 @@ label{font-size:13px;font-weight:650}video{width:100%;border-radius:12px;backgro
  <p class="small">A planilha usa as colunas do modelo do Circuit / Spoke; os dados são preenchidos com os pacotes registrados neste aparelho.</p>
 </div>
 <script>
-const $=id=>document.getElementById(id); let packages=JSON.parse(localStorage.getItem('packages')||'[]'), addressMap=new Map(JSON.parse(localStorage.getItem('addressMap')||'[]')), stream=null, lastId=packages.length?packages[packages.length-1].id:null, detector=null, scanning=false, lastScannedCode=null, emptyScanFrames=0, audioContext=null;
+const $=id=>document.getElementById(id); let packages=JSON.parse(localStorage.getItem('packages')||'[]'), addressMap=new Map(JSON.parse(localStorage.getItem('addressMap')||'[]')), stream=null, lastId=packages.length?packages[packages.length-1].id:null, detector=null, scanning=false, lastScannedCode=null, emptyScanFrames=0, audioContext=null, ocrWorker=null, ocrWorkerPromise=null, ocrQueue=Promise.resolve(), ocrUnavailable=false;
 function prepareAudio(){const AudioContextClass=window.AudioContext||window.webkitAudioContext;if(!AudioContextClass)return null;if(!audioContext||audioContext.state==='closed')audioContext=new AudioContextClass();return audioContext}
 async function beep(type='success'){let context=prepareAudio();if(!context)return;if(context.state!=='running'){try{await context.resume()}catch(e){console.warn('Não foi possível ativar o som.',e);return}}let now=context.currentTime;function tone(frequency,start,duration){let osc=context.createOscillator(),gain=context.createGain();osc.type='sine';osc.frequency.value=frequency;gain.gain.setValueAtTime(0.0001,start);gain.gain.exponentialRampToValueAtTime(0.45,start+0.01);gain.gain.exponentialRampToValueAtTime(0.0001,start+duration);osc.connect(gain);gain.connect(context.destination);osc.start(start);osc.stop(start+duration)}if(type==='duplicate'){tone(440,now,0.09);tone(330,now+0.12,0.13)}else tone(880,now,0.16)}
 function save(){localStorage.setItem('packages',JSON.stringify(packages));render()}
 function guess(code){if(/^\d{5}-?\d{3}$/.test(code))return 'Correios (possível)';if(/^(SPX|BRSPX)/i.test(code))return 'Shopee (possível)';if(/^(MLB|MELI)/i.test(code))return 'Mercado Livre (possível)';if(/^(YT|YUN)/i.test(code))return 'Transportadora (possível)';return 'Não identificado'}
-function render(){ $('count').textContent=packages.length+' pacotes';$('pending').textContent=packages.filter(p=>!p.street||!p.city||!p.zip).length+' endereços pendentes';$('list').innerHTML=packages.length?packages.slice().reverse().map(p=>`<div class="package"><strong>${esc(p.code)}</strong><div>${esc(p.street||'Endereço pendente')} ${esc(p.extra||'')}</div><div class="small">${esc([p.city,p.state,p.zip].filter(Boolean).join(' - '))} · ${esc(p.carrier)}</div><button class="secondary" onclick="editPackage('${p.id}')">Editar</button> <button class="danger" onclick="deletePackage('${p.id}')">Excluir</button></div>`).join(''):'Nenhum pacote ainda.'}
+function render(){ $('count').textContent=packages.length+' pacotes';let pending=packages.filter(p=>!p.street||!p.city||!p.zip).length,ocrReview=packages.filter(p=>p.ocrPendingReview).length;$('pending').textContent=pending+' endereços pendentes'+(ocrReview?' · '+ocrReview+' lidos por OCR para conferir':'');$('list').innerHTML=packages.length?packages.slice().reverse().map(p=>`<div class="package"><strong>${esc(p.code)}</strong><div>${esc(p.street||'Endereço pendente')} ${esc(p.extra||'')}</div><div class="small">${esc([p.city,p.state,p.zip].filter(Boolean).join(' - '))} · ${esc(p.carrier)}</div>${p.ocrPendingReview?'<div class="small">Endereço lido da etiqueta; confira antes de exportar.</div>':''}<button class="secondary" onclick="editPackage('${p.id}')">Editar</button> <button class="danger" onclick="deletePackage('${p.id}')">Excluir</button></div>`).join(''):'Nenhum pacote ainda.'}
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function normalizeCode(code){return String(code||'').trim().toUpperCase()}
 function mergeAddress(packageItem,address){for(let field of ['street','extra','bairro','city','state','zip'])if(!packageItem[field]&&address[field])packageItem[field]=address[field]}
-function add(){let code=$('code').value.trim();if(!code){$('status').textContent='Informe ou leia um código.';return}if(packages.some(p=>normalizeCode(p.code)===normalizeCode(code))){$('status').textContent='Esse código já foi registrado.';beep('duplicate');return}let p={id:Date.now().toString(),code,carrier:guess(code),street:'',extra:'',bairro:'',city:'',state:'',zip:''};let match=addressMap.get(normalizeCode(code));if(match)mergeAddress(p,match);packages.push(p);lastId=p.id;$('code').value='';let found=match&&p.street&&p.city&&p.zip;$('status').textContent=scanning?(found?'Endereço encontrado na planilha. Pode bipar o próximo.':'Pacote adicionado sem endereço da planilha. Pode bipar o próximo.'):(found?'Pacote e endereço encontrados na planilha.':'Pacote adicionado. Confira ou preencha o endereço.');save();beep()}
+function add(){let code=$('code').value.trim();if(!code){$('status').textContent='Informe ou leia um código.';return null}if(packages.some(p=>normalizeCode(p.code)===normalizeCode(code))){$('status').textContent='Esse código já foi registrado.';beep('duplicate');return null}let p={id:Date.now().toString(),code,carrier:guess(code),street:'',extra:'',bairro:'',city:'',state:'',zip:''};let match=addressMap.get(normalizeCode(code));if(match)mergeAddress(p,match);packages.push(p);lastId=p.id;$('code').value='';let found=match&&p.street&&p.city&&p.zip;$('status').textContent=scanning?(found?'Endereço encontrado na planilha. Pode bipar o próximo.':'Pacote adicionado; tentando ler o endereço da etiqueta. Pode bipar o próximo.'):(found?'Pacote e endereço encontrados na planilha.':'Pacote adicionado. Confira ou preencha o endereço.');save();beep();return p}
 $('add').onclick=add;$('code').addEventListener('keydown',e=>{if(e.key==='Enter')add()});
-$('saveAddress').onclick=()=>{let p=packages.find(x=>x.id===lastId);if(!p){$('status').textContent='Adicione um pacote primeiro.';return}Object.assign(p,{street:$('street').value.trim(),extra:$('extra').value.trim(),bairro:$('bairro').value.trim(),city:$('city').value.trim(),state:$('state').value.trim(),zip:$('zip').value.trim()});$('status').textContent='Endereço salvo.';save()};
+$('saveAddress').onclick=()=>{let p=packages.find(x=>x.id===lastId);if(!p){$('status').textContent='Adicione um pacote primeiro.';return}Object.assign(p,{street:$('street').value.trim(),extra:$('extra').value.trim(),bairro:$('bairro').value.trim(),city:$('city').value.trim(),state:$('state').value.trim(),zip:$('zip').value.trim()});if(p.street&&p.city&&p.zip)p.ocrPendingReview=false;$('status').textContent='Endereço salvo.';save()};
 window.editPackage=id=>{let p=packages.find(x=>x.id===id);if(!p)return;lastId=id;$('code').value=p.code;$('street').value=p.street;$('extra').value=p.extra;$('bairro').value=p.bairro||'';$('city').value=p.city;$('state').value=p.state;$('zip').value=p.zip;$('status').textContent='Editando '+p.code+'. Ajuste o endereço e toque em salvar.';};
 window.deletePackage=id=>{packages=packages.filter(p=>p.id!==id);if(lastId===id)lastId=null;save()};
 $('clear').onclick=()=>{if(confirm('Apagar todos os pacotes deste aparelho?')){packages=[];lastId=null;save()}};
@@ -113,14 +113,98 @@ function xmlDocument(text){let document=new DOMParser().parseFromString(text,'ap
 function zipPath(path){let parts=[];for(let part of path.split('/')){if(!part||part==='.')continue;if(part==='..')parts.pop();else parts.push(part)}return parts.join('/')}
 async function xlsxRowsFromBytes(bytes){let entries=await unzipEntries(bytes),main='http://schemas.openxmlformats.org/spreadsheetml/2006/main',office='http://schemas.openxmlformats.org/officeDocument/2006/relationships',packageRel='http://schemas.openxmlformats.org/package/2006/relationships',decoder=new TextDecoder(),read=name=>{let data=entries.get(name);if(!data)throw Error('A planilha está incompleta: '+name);return decoder.decode(data)},workbook=xmlDocument(read('xl/workbook.xml')),workbookRels=xmlDocument(read('xl/_rels/workbook.xml.rels')),sheet=workbook.getElementsByTagNameNS(main,'sheet')[0];if(!sheet)throw Error('A planilha não contém uma aba de dados.');let relationshipId=sheet.getAttributeNS(office,'id')||sheet.getAttribute('r:id'),relationship=Array.from(workbookRels.getElementsByTagNameNS(packageRel,'Relationship')).find(item=>item.getAttribute('Id')===relationshipId),target=relationship?relationship.getAttribute('Target'):'worksheets/sheet1.xml',sheetPath=target.startsWith('/')?target.slice(1):zipPath('xl/'+target),worksheet=xmlDocument(read(sheetPath)),shared=[];if(entries.has('xl/sharedStrings.xml')){let sharedDoc=xmlDocument(read('xl/sharedStrings.xml'));shared=Array.from(sharedDoc.getElementsByTagNameNS(main,'si')).map(item=>Array.from(item.getElementsByTagNameNS(main,'t')).map(text=>text.textContent).join(''))}return Array.from(worksheet.getElementsByTagNameNS(main,'row')).map(row=>{let cells=[];for(let cell of Array.from(row.getElementsByTagNameNS(main,'c'))){let index=columnNumber(cell.getAttribute('r')),type=cell.getAttribute('t'),value=cell.getElementsByTagNameNS(main,'v')[0]?.textContent||'';if(type==='s')value=shared[Number(value)]||'';else if(type==='inlineStr')value=Array.from(cell.getElementsByTagNameNS(main,'t')).map(text=>text.textContent).join('');cells[index]=value}return cells})}
 async function fileRows(name,bytes){if(/\.csv$/i.test(name))return csvRows(new TextDecoder().decode(bytes).replace(/^\uFEFF/,''));if(/\.xlsx$/i.test(name))return xlsxRowsFromBytes(bytes);throw Error('Formato não suportado: '+name+'. Use XLSX/CSV ou ZIP contendo esses arquivos.')}
-async function importAddressFile(file){$('addressImportStatus').textContent='Lendo planilha...';try{let rows;if(/\.zip$/i.test(file.name)){let entries=await unzipEntries(new Uint8Array(await file.arrayBuffer())),supported=Array.from(entries).filter(([name])=>/\.(xlsx|csv)$/i.test(name));if(!supported.length)throw Error('O ZIP precisa conter uma planilha XLSX ou CSV.');let imported=new Map();for(let [name,bytes]of supported)for(let [code,address]of addressRows(await fileRows(name,bytes)))imported.set(code,address);rows=imported}else rows=addressRows(await fileRows(file.name,new Uint8Array(await file.arrayBuffer())));addressMap=rows;localStorage.setItem('addressMap',JSON.stringify(Array.from(addressMap.entries())));let updated=0;for(let item of packages){let match=addressMap.get(normalizeCode(item.code));if(match){mergeAddress(item,match);updated++}}save();$('addressImportStatus').textContent='Planilha carregada: '+addressMap.size+' códigos com endereço; '+updated+' pacote(s) atualizado(s).';$('status').textContent='Endereços da planilha associados aos pacotes correspondentes.'}catch(error){$('addressImportStatus').textContent='Não foi possível carregar: '+error.message;alert(error.message)}}
+async function importAddressFile(file){$('addressImportStatus').textContent='Lendo planilha...';try{let rows;if(/\.zip$/i.test(file.name)){let entries=await unzipEntries(new Uint8Array(await file.arrayBuffer())),supported=Array.from(entries).filter(([name])=>/\.(xlsx|csv)$/i.test(name));if(!supported.length)throw Error('O ZIP precisa conter uma planilha XLSX ou CSV.');let imported=new Map();for(let [name,bytes]of supported)for(let [code,address]of addressRows(await fileRows(name,bytes)))imported.set(code,address);rows=imported}else rows=addressRows(await fileRows(file.name,new Uint8Array(await file.arrayBuffer())));addressMap=rows;localStorage.setItem('addressMap',JSON.stringify(Array.from(addressMap.entries())));let updated=0;for(let item of packages){let match=addressMap.get(normalizeCode(item.code));if(match){mergeAddress(item,match);if(item.street&&item.city&&item.zip)item.ocrPendingReview=false;updated++}}save();$('addressImportStatus').textContent='Planilha carregada: '+addressMap.size+' códigos com endereço; '+updated+' pacote(s) atualizado(s).';$('status').textContent='Endereços da planilha associados aos pacotes correspondentes.'}catch(error){$('addressImportStatus').textContent='Não foi possível carregar: '+error.message;alert(error.message)}}
 $('addressFile').addEventListener('change',event=>{let file=event.target.files[0];if(file)importAddressFile(file)});
-$('export').onclick=()=>{if(!packages.length){alert('Nenhum pacote para exportar.');return}let incomplete=packages.filter(p=>!p.street||!p.city||!p.zip);if(incomplete.length){let examples=incomplete.slice(0,5).map(p=>p.code).join(', ');alert('Não encontrei endereço na planilha para '+incomplete.length+' pacote(s): '+examples+(incomplete.length>5?'…':'')+'. Carregue a planilha da rota ou edite esses pacotes antes de exportar.');return}let rows=[['AT ID','Sequence','Stop','SPX TN','Destination','Bairro','City','Zipcode/Postal Code','Latitude','Longitude'],...packages.map(p=>['','-','-',p.code,[p.street,p.extra].filter(Boolean).join(', '),p.bairro||'',p.city+(p.state?', '+p.state:''),p.zip,'',''])];download(xlsxBlob(rows),'bipador-spoke.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')};
+$('export').onclick=()=>{if(!packages.length){alert('Nenhum pacote para exportar.');return}let incomplete=packages.filter(p=>!p.street||!p.city||!p.zip);if(incomplete.length){let examples=incomplete.slice(0,5).map(p=>p.code).join(', ');alert('Não encontrei endereço na planilha para '+incomplete.length+' pacote(s): '+examples+(incomplete.length>5?'…':'')+'. Carregue a planilha da rota ou edite esses pacotes antes de exportar.');return}let ocrReview=packages.filter(p=>p.ocrPendingReview);if(ocrReview.length&&!confirm(ocrReview.length+' endereço(s) foram lidos por OCR e podem conter erros. Confira a lista. Exportar mesmo assim?'))return;if(ocrReview.length){ocrReview.forEach(p=>p.ocrPendingReview=false);save()}let rows=[['AT ID','Sequence','Stop','SPX TN','Destination','Bairro','City','Zipcode/Postal Code','Latitude','Longitude'],...packages.map(p=>['','-','-',p.code,[p.street,p.extra].filter(Boolean).join(', '),p.bairro||'',p.city+(p.state?', '+p.state:''),p.zip,'',''])];download(xlsxBlob(rows),'bipador-spoke.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')};
 $('exportCodes').onclick=()=>{if(!packages.length){alert('Nenhum pacote para exportar.');return}let csv='\ufeff"SPX TN"\r\n'+packages.map(p=>'"'+String(p.code).replace(/"/g,'""')+'"').join('\r\n');download(csv,'bipador-codigos.csv','text/csv;charset=utf-8')};
 $('backup').onclick=()=>download(JSON.stringify(packages,null,2),'bipador-backup.json','application/json');
 function download(data,name,type){let a=document.createElement('a'),u=URL.createObjectURL(new Blob([data],{type}));a.href=u;a.download=name;a.click();URL.revokeObjectURL(u)}
+function captureLabelFrame(){
+ let video=$('video');
+ if(!video.videoWidth||!video.videoHeight)return null;
+ let scale=Math.min(1,1600/Math.max(video.videoWidth,video.videoHeight)),canvas=document.createElement('canvas');
+ canvas.width=Math.round(video.videoWidth*scale);canvas.height=Math.round(video.videoHeight*scale);
+ canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
+ return canvas;
+}
+function loadOcrWorker(){
+ if(ocrWorker)return Promise.resolve(ocrWorker);
+ if(ocrWorkerPromise)return ocrWorkerPromise;
+ ocrWorkerPromise=new Promise((resolve,reject)=>{
+  let script=document.createElement('script');
+  script.src='https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
+  script.integrity='sha384-2BQ3U3OdKOb0Uczxqr41I9UvZkzr4V9Hv8uSzMMZAlmhsFClvdZX5wi5fDCzG+tM';
+  script.crossOrigin='anonymous';
+  script.onload=()=>{
+   if(!window.Tesseract){reject(Error('A biblioteca de OCR não foi carregada.'));return}
+   window.Tesseract.createWorker('por').then(worker=>{ocrWorker=worker;resolve(worker)},reject);
+  };
+  script.onerror=()=>reject(Error('Não foi possível baixar o OCR. Verifique a conexão com a internet.'));
+  document.head.appendChild(script);
+ }).catch(error=>{ocrWorkerPromise=null;throw error});
+ return ocrWorkerPromise;
+}
+function parseLabelAddress(text){
+ let lines=String(text||'').split(/\r?\n/).map(line=>line.replace(/\s+/g,' ').trim()).filter(Boolean);
+ let postalPattern=/\b\d{5}[-.\s]?\d{3}\b/;
+ let destinationPattern=/destinat[aá]rio|destination|ship\s*to|entrega|destino|recebedor/i;
+ let senderPattern=/remetente|sender|ship\s*from|origem/i,destinationIndex=-1,senderIndex=-1;
+ lines.forEach((line,index)=>{
+  if(destinationPattern.test(line))destinationIndex=index;
+  else if(destinationIndex>=0&&senderIndex<0&&senderPattern.test(line))senderIndex=index;
+ });
+ if(destinationIndex<0&&lines.some(line=>senderPattern.test(line)))return null;
+ if(destinationIndex>=0){
+  let destinationLines=lines.slice(destinationIndex,senderIndex>=0?senderIndex:lines.length);
+  if(!destinationLines.some(line=>postalPattern.test(line)))return null;
+  lines=destinationLines;
+ }
+ let postalIndex=-1;
+ lines.forEach((line,index)=>{if(postalPattern.test(line))postalIndex=index});
+ if(postalIndex<0)return null;
+ let beforePostal=lines.slice(0,postalIndex+1),postal=beforePostal[postalIndex].match(postalPattern)[0];
+ let zip=postal.replace(/\D/g,'').replace(/^(\d{5})(\d{3})$/,'$1-$2'),city='',state='';
+ for(let line of beforePostal.slice().reverse()){
+  let region=line.match(/\b([A-Z]{2})[,\s/-]+(\d{5}[-.\s]?\d{3})\b/i);
+  if(region){state=region[1].toUpperCase();city=line.slice(0,region.index).replace(/[,\s/-]+$/,'').split(',').pop().trim();break}
+ }
+ if(!city){
+  for(let line of beforePostal.slice().reverse()){
+   let region=line.match(/(?:,|\s|\/|-)(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\s*$/i);
+   if(region){state=region[1].toUpperCase();city=line.slice(0,region.index).replace(/[,\s/-]+$/,'').split(',').pop().trim();break}
+  }
+ }
+ let streetPattern=/\b(?:rua|avenida|travessa|alameda|estrada|rodovia|pra[cç]a|largo|viela|quadra)\b|\b(?:r|av|tv)\./i;
+ let streetCandidate=beforePostal.slice().reverse().find(line=>streetPattern.test(line));
+ if(!streetCandidate||!city)return null;
+ let street=streetCandidate.replace(/^(?:destinat[aá]rio|endere[cç]o|address)\s*[:\-]?\s*/i,'').trim();
+ let cityIndex=street.toLowerCase().lastIndexOf(city.toLowerCase());
+ if(cityIndex>0)street=street.slice(0,cityIndex).replace(/[,\s/-]+$/,'').trim();
+ let neighborhood=beforePostal.slice().reverse().find(line=>/^(?:bairro|neighborhood|district)\s*[:\-]/i.test(line));
+ let bairro=neighborhood?neighborhood.replace(/^(?:bairro|neighborhood|district)\s*[:\-]\s*/i,'').trim():'';
+ return street?{street,extra:'',bairro,city,state,zip}:null;
+}
+function queueLabelOcr(id,frame){
+ ocrQueue=ocrQueue.then(async()=>{
+  let item=packages.find(p=>p.id===id);
+  if(!item||item.street&&item.city&&item.zip||ocrUnavailable)return;
+  try{
+   $('status').textContent='Lendo endereço da etiqueta no aparelho...';
+   let worker=await loadOcrWorker(),result=await worker.recognize(frame),address=parseLabelAddress(result.data.text);
+   if(!address){$('status').textContent='Não consegui ler o endereço completo. Confira a etiqueta ou edite o pacote.';return}
+   mergeAddress(item,address);
+   if(item.street&&item.city&&item.zip)item.ocrPendingReview=true;
+   save();
+   $('status').textContent='Endereço lido da etiqueta. Confira antes de exportar.';
+  }catch(error){
+   if(!ocrWorker)ocrUnavailable=true;
+   console.warn('Falha ao ler endereço da etiqueta.',error);
+   $('status').textContent=ocrWorker?'Não foi possível ler esta etiqueta. Confira ou edite o pacote.':'OCR indisponível. Carregue a planilha da rota ou preencha o endereço manualmente.';
+  }
+ });
+}
 $('start').onclick=async()=>{try{let context=prepareAudio();if(context&&context.state!=='running')context.resume().catch(e=>console.warn('Não foi possível ativar o som.',e));if(!('BarcodeDetector'in window)){alert('Este navegador não oferece leitura nativa. Use o campo manual ou atualize o Chrome.');return}let formats=['qr_code','code_128','code_39','code_93','ean_13','ean_8','upc_a','upc_e','itf','codabar','data_matrix','pdf417','aztec'];if(typeof BarcodeDetector.getSupportedFormats==='function'){let supported=await BarcodeDetector.getSupportedFormats();formats=formats.filter(format=>supported.includes(format))}else formats=['qr_code','code_128','code_39','ean_13','ean_8','upc_a','upc_e','itf','codabar'];if(!formats.length)throw Error('O navegador não oferece formatos de código compatíveis.');detector=new BarcodeDetector({formats});stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});$('video').srcObject=stream;await $('video').play();lastScannedCode=null;emptyScanFrames=0;scanning=true;$('status').textContent='Câmera ativa. Bipe os pacotes em sequência.';scanLoop()}catch(e){alert('Não foi possível iniciar a leitura. Verifique a permissão da câmera e tente novamente.')}}
-async function scanLoop(){if(!scanning||!detector)return;try{let codes=await detector.detect($('video'));if(codes.length){emptyScanFrames=0;let code=codes[0].rawValue;if(code&&code!==lastScannedCode){lastScannedCode=code;$('code').value=code;add()}}else if(lastScannedCode&&++emptyScanFrames>=8){lastScannedCode=null;emptyScanFrames=0}}catch(e){}if(scanning)requestAnimationFrame(scanLoop)}
+async function scanLoop(){if(!scanning||!detector)return;try{let codes=await detector.detect($('video'));if(codes.length){emptyScanFrames=0;let detected=codes.find(code=>code.rawValue&&addressMap.has(normalizeCode(code.rawValue)))||codes.find(code=>code.rawValue&&['code_128','code_39','code_93','itf'].includes(code.format))||codes.find(code=>code.rawValue),code=detected?.rawValue;if(code&&code!==lastScannedCode){lastScannedCode=code;$('code').value=code;let item=add();if(item&&!(item.street&&item.city&&item.zip)){let frame=captureLabelFrame();if(frame)queueLabelOcr(item.id,frame)}}}else if(lastScannedCode&&++emptyScanFrames>=8){lastScannedCode=null;emptyScanFrames=0}}catch(e){}if(scanning)requestAnimationFrame(scanLoop)}
 $('stop').onclick=()=>{scanning=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;$('status').textContent='Câmera parada.'};
 if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 render();if(addressMap.size)$('addressImportStatus').textContent='Planilha salva neste aparelho: '+addressMap.size+' códigos com endereço.';
