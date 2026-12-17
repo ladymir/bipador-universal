@@ -1,4 +1,4 @@
-const CACHE_NAME = "bipador-universal-v5";
+const CACHE_NAME = "bipador-universal-v7";
 const ASSETS = ["./", "./index.html", "./manifest.webmanifest"];
 
 self.addEventListener("install", event => {
