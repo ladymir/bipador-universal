@@ -39,7 +39,7 @@ label{font-size:13px;font-weight:650}video{width:100%;border-radius:12px;backgro
 </div>
 <div class="card">
  <h3>3. Corrigir endereço (se necessário)</h3>
- <p class="small">Se um código não estiver na planilha, você ainda pode preencher o endereço manualmente.</p>
+ <p class="small">O endereço lido da etiqueta será preenchido aqui e salvo no pacote. Só será necessário corrigir ou completar se o OCR não conseguir reconhecer algum dado.</p>
  <label>Rua e número</label><input id="street" placeholder="Rua, número">
  <label>Complemento</label><input id="extra" placeholder="Casa, bloco, apartamento (opcional)">
  <label>Bairro</label><input id="bairro" placeholder="Bairro (opcional)">
@@ -62,10 +62,11 @@ function render(){ $('count').textContent=packages.length+' pacotes';let pending
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function normalizeCode(code){return String(code||'').trim().toUpperCase()}
 function mergeAddress(packageItem,address){for(let field of ['street','extra','bairro','city','state','zip'])if(!packageItem[field]&&address[field])packageItem[field]=address[field]}
+function fillAddressForm(item){$('code').value=item.code;$('street').value=item.street||'';$('extra').value=item.extra||'';$('bairro').value=item.bairro||'';$('city').value=item.city||'';$('state').value=item.state||'';$('zip').value=item.zip||''}
 function add(){let code=$('code').value.trim();if(!code){$('status').textContent='Informe ou leia um código.';return null}if(packages.some(p=>normalizeCode(p.code)===normalizeCode(code))){$('status').textContent='Esse código já foi registrado.';beep('duplicate');return null}let p={id:Date.now().toString(),code,carrier:guess(code),street:'',extra:'',bairro:'',city:'',state:'',zip:''};let match=addressMap.get(normalizeCode(code));if(match)mergeAddress(p,match);packages.push(p);lastId=p.id;$('code').value='';let found=match&&p.street&&p.city&&p.zip;$('status').textContent=scanning?(found?'Endereço encontrado na planilha. Pode bipar o próximo.':'Pacote adicionado; tentando ler o endereço da etiqueta. Pode bipar o próximo.'):(found?'Pacote e endereço encontrados na planilha.':'Pacote adicionado. Confira ou preencha o endereço.');save();beep();return p}
 $('add').onclick=add;$('code').addEventListener('keydown',e=>{if(e.key==='Enter')add()});
 $('saveAddress').onclick=()=>{let p=packages.find(x=>x.id===lastId);if(!p){$('status').textContent='Adicione um pacote primeiro.';return}Object.assign(p,{street:$('street').value.trim(),extra:$('extra').value.trim(),bairro:$('bairro').value.trim(),city:$('city').value.trim(),state:$('state').value.trim(),zip:$('zip').value.trim()});if(p.street&&p.city&&p.zip)p.ocrPendingReview=false;$('status').textContent='Endereço salvo.';save()};
-window.editPackage=id=>{let p=packages.find(x=>x.id===id);if(!p)return;lastId=id;$('code').value=p.code;$('street').value=p.street;$('extra').value=p.extra;$('bairro').value=p.bairro||'';$('city').value=p.city;$('state').value=p.state;$('zip').value=p.zip;$('status').textContent='Editando '+p.code+'. Ajuste o endereço e toque em salvar.';};
+window.editPackage=id=>{let p=packages.find(x=>x.id===id);if(!p)return;lastId=id;fillAddressForm(p);$('status').textContent='Editando '+p.code+'. Ajuste o endereço e toque em salvar.';};
 window.deletePackage=id=>{packages=packages.filter(p=>p.id!==id);if(lastId===id)lastId=null;save()};
 $('clear').onclick=()=>{if(confirm('Apagar todos os pacotes deste aparelho?')){packages=[];lastId=null;save()}};
 function xmlEscape(value){return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]))}
@@ -164,16 +165,27 @@ function parseLabelAddress(text){
  if(postalIndex<0)return null;
  let beforePostal=lines.slice(0,postalIndex+1),postal=beforePostal[postalIndex].match(postalPattern)[0];
  let zip=postal.replace(/\D/g,'').replace(/^(\d{5})(\d{3})$/,'$1-$2'),city='',state='';
+ let stateCodes='AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO';
+ function cleanCity(value){return value.replace(/^(?:(?:cidade|city|munic[ií]pio)(?:\s*\/\s*(?:uf|estado|state))?|(?:uf|estado|state))\s*[:\-]\s*/i,'').trim().split(',').pop().trim()}
  for(let line of beforePostal.slice().reverse()){
   let region=line.match(/\b([A-Z]{2})[,\s/-]+(\d{5}[-.\s]?\d{3})\b/i);
-  if(region){state=region[1].toUpperCase();city=line.slice(0,region.index).replace(/[,\s/-]+$/,'').split(',').pop().trim();break}
+  if(region){state=region[1].toUpperCase();city=cleanCity(line.slice(0,region.index).replace(/[,\s/-]+$/,''));break}
  }
  if(!city){
   for(let line of beforePostal.slice().reverse()){
-   let region=line.match(/(?:,|\s|\/|-)(AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\s*$/i);
-   if(region){state=region[1].toUpperCase();city=line.slice(0,region.index).replace(/[,\s/-]+$/,'').split(',').pop().trim();break}
+   let region=line.match(new RegExp('(?:,|\\s|/|-)('+stateCodes+')\\s*$','i'));
+   if(region){state=region[1].toUpperCase();city=cleanCity(line.slice(0,region.index).replace(/[,\s/-]+$/,''));break}
   }
  }
+ let cityLine=beforePostal.slice().reverse().find(line=>/^(?:cidade|city|munic[ií]pio)(?:\s*\/\s*(?:uf|estado|state))?\s*[:\-]/i.test(line));
+ if(cityLine){
+  let value=cityLine.replace(/^(?:cidade|city|munic[ií]pio)(?:\s*\/\s*(?:uf|estado|state))?\s*[:\-]\s*/i,'').trim();
+  let region=value.match(new RegExp('(?:,|\\s|/|-)('+stateCodes+')\\s*$','i'));
+  if(region){state=region[1].toUpperCase();value=value.slice(0,region.index).replace(/[,\s/-]+$/,'')}
+  city=cleanCity(value);
+ }
+ let stateLine=beforePostal.slice().reverse().find(line=>/^(?:estado|uf|state)\s*[:\-]\s*[A-Z]{2}$/i.test(line));
+ if(stateLine)state=stateLine.replace(/^(?:estado|uf|state)\s*[:\-]\s*/i,'').trim().toUpperCase();
  let streetPattern=/\b(?:rua|avenida|travessa|alameda|estrada|rodovia|pra[cç]a|largo|viela|quadra)\b|\b(?:r|av|tv)\./i;
  let streetCandidate=beforePostal.slice().reverse().find(line=>streetPattern.test(line));
  if(!streetCandidate||!city)return null;
@@ -191,11 +203,12 @@ function queueLabelOcr(id,frame){
   try{
    $('status').textContent='Lendo endereço da etiqueta no aparelho...';
    let worker=await loadOcrWorker(),result=await worker.recognize(frame),address=parseLabelAddress(result.data.text);
-   if(!address){$('status').textContent='Não consegui ler o endereço completo. Confira a etiqueta ou edite o pacote.';return}
+   if(!address){$('status').textContent='OCR não reconheceu rua, cidade e CEP do destinatário. Corrija ou complete os campos abaixo.';return}
    mergeAddress(item,address);
    if(item.street&&item.city&&item.zip)item.ocrPendingReview=true;
    save();
-   $('status').textContent='Endereço lido da etiqueta. Confira antes de exportar.';
+   if(lastId===item.id)fillAddressForm(item);
+   $('status').textContent='Endereço do destinatário lido e salvo para '+item.code+'. Confira antes de exportar.';
   }catch(error){
    if(!ocrWorker)ocrUnavailable=true;
    console.warn('Falha ao ler endereço da etiqueta.',error);
@@ -203,7 +216,7 @@ function queueLabelOcr(id,frame){
   }
  });
 }
-$('start').onclick=async()=>{try{let context=prepareAudio();if(context&&context.state!=='running')context.resume().catch(e=>console.warn('Não foi possível ativar o som.',e));if(!('BarcodeDetector'in window)){alert('Este navegador não oferece leitura nativa. Use o campo manual ou atualize o Chrome.');return}let formats=['qr_code','code_128','code_39','code_93','ean_13','ean_8','upc_a','upc_e','itf','codabar','data_matrix','pdf417','aztec'];if(typeof BarcodeDetector.getSupportedFormats==='function'){let supported=await BarcodeDetector.getSupportedFormats();formats=formats.filter(format=>supported.includes(format))}else formats=['qr_code','code_128','code_39','ean_13','ean_8','upc_a','upc_e','itf','codabar'];if(!formats.length)throw Error('O navegador não oferece formatos de código compatíveis.');detector=new BarcodeDetector({formats});stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});$('video').srcObject=stream;await $('video').play();lastScannedCode=null;emptyScanFrames=0;scanning=true;$('status').textContent='Câmera ativa. Bipe os pacotes em sequência.';scanLoop()}catch(e){alert('Não foi possível iniciar a leitura. Verifique a permissão da câmera e tente novamente.')}}
+$('start').onclick=async()=>{try{let context=prepareAudio();if(context&&context.state!=='running')context.resume().catch(e=>console.warn('Não foi possível ativar o som.',e));if(!('BarcodeDetector'in window)){alert('Este navegador não oferece leitura nativa. Use o campo manual ou atualize o Chrome.');return}let formats=['qr_code','code_128','code_39','code_93','ean_13','ean_8','upc_a','upc_e','itf','codabar','data_matrix','pdf417','aztec'];if(typeof BarcodeDetector.getSupportedFormats==='function'){let supported=await BarcodeDetector.getSupportedFormats();formats=formats.filter(format=>supported.includes(format))}else formats=['qr_code','code_128','code_39','ean_13','ean_8','upc_a','upc_e','itf','codabar'];if(!formats.length)throw Error('O navegador não oferece formatos de código compatíveis.');detector=new BarcodeDetector({formats});stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}});$('video').srcObject=stream;await $('video').play();lastScannedCode=null;emptyScanFrames=0;scanning=true;$('status').textContent='Câmera ativa. Bipe os pacotes em sequência.';scanLoop()}catch(e){alert('Não foi possível iniciar a leitura. Verifique a permissão da câmera e tente novamente.')}}
 async function scanLoop(){if(!scanning||!detector)return;try{let codes=await detector.detect($('video'));if(codes.length){emptyScanFrames=0;let detected=codes.find(code=>code.rawValue&&addressMap.has(normalizeCode(code.rawValue)))||codes.find(code=>code.rawValue&&['code_128','code_39','code_93','itf'].includes(code.format))||codes.find(code=>code.rawValue),code=detected?.rawValue;if(code&&code!==lastScannedCode){lastScannedCode=code;$('code').value=code;let item=add();if(item&&!(item.street&&item.city&&item.zip)){let frame=captureLabelFrame();if(frame)queueLabelOcr(item.id,frame)}}}else if(lastScannedCode&&++emptyScanFrames>=8){lastScannedCode=null;emptyScanFrames=0}}catch(e){}if(scanning)requestAnimationFrame(scanLoop)}
 $('stop').onclick=()=>{scanning=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;$('status').textContent='Câmera parada.'};
 if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
