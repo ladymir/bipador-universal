@@ -1,6 +1,12 @@
 # bipador-universal
 Bipador Universal para leitura e exportação de pacotes
 
+## Importar endereços da rota
+
+Carregue um arquivo XLSX ou CSV da rota antes de bipar. O app procura colunas de código (como `SPX TN` ou `Tracking Number`), endereço (`Destination`), cidade e CEP e associa os dados aos pacotes pelo código. Também aceita ZIPs que contenham arquivos XLSX ou CSV. Os arquivos são processados localmente no aparelho.
+
+O leitor usa os formatos de código de barras disponíveis no navegador. Normalmente, o código da etiqueta contém apenas o identificador do pacote; os endereços vêm da planilha. PDFs ainda não são importados.
+
 ## Executar localmente
 
 O projeto é um PWA estático e não exige instalação de dependências:
